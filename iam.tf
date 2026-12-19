@@ -1,70 +1,66 @@
+provider "aws" {
+  region = var.aws_region
+}
+
 # Retrieve the default VPC dynamically
 data "aws_vpc" "default" {
   default = true
 }
 
-# Output the VPC ID (optional, for verification)
-output "vpc_id" {
-  value = data.aws_vpc.default.id
-}
-
 # Create IAM Role for EC2 to assume
 resource "aws_iam_role" "ec2_s3_access_role" {
   name               = "s3-role"
-  assume_role_policy = file("assumerolepolicy.json") # Policy allowing EC2 to assume the role
+  assume_role_policy = file("${path.module}/assumerolepolicy.json")
 }
 
 # Create IAM Policy for S3 access
 resource "aws_iam_policy" "s3_access_policy" {
   name        = "test-policy"
-  description = "A test policy that allows access to S3"
-  policy      = file("policys3bucket.json") # S3 access policy file
+  description = "Policy granting S3 access to the EC2 instance role"
+  policy      = file("${path.module}/policys3bucket.json")
 }
 
 # Attach the policy to the role
-resource "aws_iam_policy_attachment" "test-attach" {
-  name       = "test-attachment"
-  roles      = [aws_iam_role.ec2_s3_access_role.name]
+resource "aws_iam_role_policy_attachment" "test_attach" {
+  role       = aws_iam_role.ec2_s3_access_role.name
   policy_arn = aws_iam_policy.s3_access_policy.arn
 }
 
-# Generate a random string for the bucket name
+# Generate a random suffix for the S3 bucket name
 resource "random_string" "bucket_suffix" {
-  length  = 8     # Length of the random string
-  upper   = false # Include uppercase letters (set to true if needed)
-  numeric = true  # Use numeric characters
-  special = false # Exclude special characters
+  length  = 8
+  upper   = false
+  numeric = true
+  special = false
 }
 
-# Create an S3 bucket with a random suffix
+# Create an S3 bucket with a unique name
 resource "aws_s3_bucket" "test_bucket" {
   bucket = "test-bucket-for-ec2-access-${random_string.bucket_suffix.result}"
 }
 
-
-
-# Create a security group for EC2 and associate it with the dynamically retrieved VPC ID
+# Security group allowing SSH access
 resource "aws_security_group" "ec2_security_group" {
   name        = "ec2-security-group"
-  description = "Allow inbound traffic"
-  vpc_id      = data.aws_vpc.default.id # Dynamically retrieved VPC ID
+  description = "Allow SSH inbound traffic and all outbound traffic"
+  vpc_id      = data.aws_vpc.default.id
 
   ingress {
     from_port   = 22
     to_port     = 22
     protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"] # Allow SSH access
+    cidr_blocks = [var.ssh_allowed_cidr]
   }
 
   egress {
     from_port   = 0
     to_port     = 0
     protocol    = "-1"
-    cidr_blocks = ["0.0.0.0/0"] # Allow all outbound traffic
+    cidr_blocks = ["0.0.0.0/0"]
   }
 }
 
-# Create a Key Pair for SSH Access
+# Generate an SSH key pair and save the private key locally (gitignored)
 resource "tls_private_key" "ssh_key" {
   algorithm = "RSA"
   rsa_bits  = 2048
@@ -75,28 +71,28 @@ resource "aws_key_pair" "key_pair" {
   public_key = tls_private_key.ssh_key.public_key_openssh
 }
 
-# Save the private key locally (this will be your .pem file)
 resource "local_file" "private_key" {
-  content  = tls_private_key.ssh_key.private_key_pem
-  filename = "${path.module}/ec2-key.pem"
+  content         = tls_private_key.ssh_key.private_key_pem
+  filename        = "${path.module}/ec2-key.pem"
+  file_permission = "0400"
 }
 
-# Create an EC2 instance and associate the IAM role and security group
+# IAM instance profile linking the role to the EC2 instance
+resource "aws_iam_instance_profile" "ec2_instance_profile" {
+  name = "ec2-instance-profile"
+  role = aws_iam_role.ec2_s3_access_role.name
+}
+
+# Launch EC2 instance with the IAM instance profile
 resource "aws_instance" "ec2_instance" {
-  ami                         = "ami-09d3b3274b6c5d4aa" # Replace with the desired AMI ID
-  instance_type               = "t2.micro"
-  key_name                    = aws_key_pair.key_pair.key_name # Add the key pair
-  security_groups             = [aws_security_group.ec2_security_group.name]
+  ami                         = var.ami_id
+  instance_type               = var.instance_type
+  key_name                    = aws_key_pair.key_pair.key_name
+  vpc_security_group_ids      = [aws_security_group.ec2_security_group.id]
   iam_instance_profile        = aws_iam_instance_profile.ec2_instance_profile.name
   associate_public_ip_address = true
 
   tags = {
     Name = "EC2-Test-Instance"
   }
-}
-
-# Create IAM instance profile to associate the role with EC2
-resource "aws_iam_instance_profile" "ec2_instance_profile" {
-  name = "ec2-instance-profile"
-  role = aws_iam_role.ec2_s3_access_role.name
 }
